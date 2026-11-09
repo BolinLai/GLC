@@ -13,7 +13,7 @@
 set -euo pipefail
 ROOT=/work2/11913/maxwh/stampede3
 source $ROOT/envs/glc/bin/activate
-cd $ROOT/GLC
+cd $ROOT/GLC_vjepa21
 CFG=${CFG:-configs/Gazelle/MVIT_B_16x4_CONV.yaml}
 CPUS=${SLURM_CPUS_ON_NODE:-$(nproc --all)}
 W=$(( CPUS / 2 - 1 ))

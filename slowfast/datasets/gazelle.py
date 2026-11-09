@@ -203,7 +203,8 @@ class Gazelle(torch.utils.data.Dataset):
         )
         frames = utils.pack_pathway_output(self.cfg, frames)
 
-        label_hm = np.zeros((frames[0].size(1), frames[0].size(2) // 4, frames[0].size(3) // 4))
+        hm = self.cfg.DATA.HEATMAP_SIZE  # crop / 4 for the MViT model at 256
+        label_hm = np.zeros((frames[0].size(1), hm, hm))
         for i in range(label_hm.shape[0]):
             Ego4dgaze._get_gaussian_map(
                 label_hm[i], center=(label[i, 0] * label_hm.shape[2], label[i, 1] * label_hm.shape[1]),

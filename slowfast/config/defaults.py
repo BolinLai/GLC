@@ -692,6 +692,30 @@ _C.FIX_HEAD.CLIP_LABEL = "span"
 # so DDP still sees every parameter used).
 _C.FIX_HEAD.GAZE_LOSS_WEIGHT = 1.0
 
+# ---------------------------------------------------------------------------- #
+# GLC with a V-JEPA 2.1 encoder (MODEL.MODEL_NAME GLC_VJEPA)
+# ---------------------------------------------------------------------------- #
+_C.VJEPA = CfgNode()
+
+# V-JEPA 2.1 checkpoint: Meta's full training checkpoint, or a file holding only the encoder state dict.
+_C.VJEPA.CHECKPOINT = "/work2/11913/maxwh/stampede3/GazeFlow/checkpoints/vjepa2_1-vitl-dist-vitG-384/vjepa2_1_vitl_dist_vitG_384.pt"
+
+# Key of the encoder weights in a full checkpoint (Meta's torch.hub loader uses ema_encoder for 2.1).
+_C.VJEPA.CHECKPOINT_KEY = "ema_encoder"
+
+# Encoder architecture in slowfast/models/vjepa2_1/vision_transformer.py.
+_C.VJEPA.ARCH = "vit_large"
+
+# Encoder layers whose normed outputs feed the decoder, shallow to deep (ViT-L's hierarchical layers).
+_C.VJEPA.OUT_LAYERS = [5, 11, 17, 23]
+
+# Keep the encoder frozen (no gradients, eval mode).
+_C.VJEPA.FREEZE = True
+
+# Side of the output gaze heatmap; the decoder output is resized to it. 64 keeps the label heatmaps,
+# metrics and prediction tools of the MViT model (crop 256 / 4).
+_C.DATA.HEATMAP_SIZE = 64
+
 
 # ---------------------------------------------------------------------------- #
 # Common train/test data loader options

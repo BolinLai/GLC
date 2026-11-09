@@ -13,7 +13,7 @@
 set -euo pipefail
 ROOT=/work2/11913/maxwh/stampede3
 source $ROOT/envs/glc/bin/activate
-cd $ROOT/GLC
+cd $ROOT/GLC_vjepa21
 
 NUM_GPUS=$(nvidia-smi -L | wc -l)
 if [[ $(hostname) == v572-* ]]; then

@@ -1,0 +1,74 @@
+# GLC with a frozen V-JEPA 2.1 ViT-L encoder (slowfast/models/glc_vjepa.py) on Gazelle.
+# Clips as in the fine-tuned MViT baseline (runs/glc_ego4d_64f_fix720, MVIT_B_16x4_CONV.yaml):
+# 64 consecutive frames at 30 fps, which is also V-JEPA 2.1's pretraining clip length. Input at
+# 384 px, V-JEPA 2.1's native resolution; heatmaps stay 64 x 64 per frame (DATA.HEATMAP_SIZE).
+TRAIN:
+  ENABLE: True
+  DATASET: gazelle
+  BATCH_SIZE: 16  # global; scripts/gazelle_train.sbatch sets it from CLIPS_PER_GPU
+  MIXED_PRECISION: True
+  MIXED_PRECISION_DTYPE: bfloat16
+  EVAL_PERIOD: 1
+  CHECKPOINT_PERIOD: 1
+  AUTO_RESUME: True
+  CHECKPOINT_EPOCH_RESET: True
+DATA:
+  NUM_FRAMES: 64
+  SAMPLING_RATE: 1
+  TRAIN_JITTER_SCALES: [384, 480]  # GLC's [256, 320] scaled to the 384 crop
+  TRAIN_CROP_SIZE: 384
+  TEST_CROP_SIZE: 384
+  INPUT_CHANNEL_NUM: [3]
+  TARGET_FPS: 30
+  USE_OFFSET_SAMPLING: False
+  GAUSSIAN_KERNEL: 19  # on the 64 x 64 heatmap, as in the MViT model
+  HEATMAP_SIZE: 64
+  MEAN: [0.485, 0.456, 0.406]  # ImageNet statistics, as V-JEPA 2.1 was trained with
+  STD: [0.229, 0.224, 0.225]
+VJEPA:
+  ARCH: vit_large
+  OUT_LAYERS: [5, 11, 17, 23]
+  FREEZE: True
+BN:
+  USE_PRECISE_STATS: False
+SOLVER:
+  ZERO_WD_1D_PARAM: True
+  CLIP_GRAD_L2NORM: 1.0
+  BASE_LR_SCALE_NUM_SHARDS: True
+  BASE_LR: 0.0001
+  COSINE_AFTER_WARMUP: True
+  COSINE_END_LR: 1e-6
+  WARMUP_START_LR: 1e-6
+  WARMUP_EPOCHS: 5.0
+  LR_POLICY: cosine
+  MAX_EPOCH: 15
+  MOMENTUM: 0.9
+  WEIGHT_DECAY: 0.05
+  OPTIMIZING_METHOD: adamw
+MODEL:
+  NUM_CLASSES: 400
+  ARCH: mvit  # single-pathway input packing; the network is MODEL_NAME
+  MODEL_NAME: GLC_VJEPA
+  LOSS_FUNC: kldiv
+TEST:
+  ENABLE: True
+  DATASET: gazelle
+  BATCH_SIZE: 12
+  NUM_SPATIAL_CROPS: 1
+  NUM_ENSEMBLE_VIEWS: 1
+DATA_LOADER:
+  NUM_WORKERS: 8
+  PIN_MEMORY: True
+TENSORBOARD:
+  ENABLE: True
+LOG_MODEL_INFO: False  # the FLOP count traces the model; skip it for the ViT encoder
+
+NUM_GPUS: 4
+NUM_SHARDS: 1
+RNG_SEED: 0
+OUTPUT_DIR: .
+GAZELLE:  # one GAZELLE block only: a second one replaces the first wholesale
+  INDEX_DIR: /work2/11913/maxwh/stampede3/gazelle/index_fix720
+  TRAIN_SPLIT: train
+  VAL_SPLITS: [val_chunk, val_kid, val_exp]
+  TEST_SPLIT: val_chunk

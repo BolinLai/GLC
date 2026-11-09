@@ -31,6 +31,9 @@ def build_model(cfg, gpu_id=None):
     # Construct the model
     name = cfg.MODEL.MODEL_NAME
     model = MODEL_REGISTRY.get(name)(cfg)
+    if cfg.LORA.ENABLE:  # before DDP wrapping; checkpoints load into the wrapped model unchanged
+        from .lora import apply_lora
+        model = apply_lora(model, cfg)
 
     if cfg.NUM_GPUS:
         if gpu_id is None:

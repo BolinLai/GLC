@@ -5,7 +5,10 @@
 
 import torch
 import torch.nn as nn
-from detectron2.layers import ROIAlign
+try:
+    from detectron2.layers import ROIAlign
+except ImportError:  # same signature; detectron2 is only needed for detection
+    from torchvision.ops import RoIAlign as ROIAlign
 
 
 class ResNetRoIHead(nn.Module):

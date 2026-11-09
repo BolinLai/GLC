@@ -1495,6 +1495,7 @@ class GLC_Gaze(nn.Module):
                 dim_in=embed_dim,
                 dim_embed=embed_dim,
                 conv_2d=use_2d_patch,
+                token_dims=self.patch_dims,
             )
 
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]  # stochastic depth decay rule
@@ -1641,6 +1642,11 @@ class GLC_Gaze(nn.Module):
 
         self.classifier = nn.Conv3d(96, 1, kernel_size=1)
 
+        # Fixation/saccade head (GLC paper Sec. 4.3): the encoder output, averaged over space per
+        # temporal token, through a linear layer; one logit per temporal token, repeated over the
+        # frames that token covers.
+        self.fix_head = nn.Linear(embed_dim * 2, 1) if cfg.FIX_HEAD.ENABLE else None
+
         # Initialization
         if self.sep_pos_embed:
             trunc_normal_(self.pos_embed_spatial, std=0.02)
@@ -1678,7 +1684,24 @@ class GLC_Gaze(nn.Module):
         else:
             return {}
 
+    def fixation_logits(self, x, thw):
+        """Per-frame fixation logits (B, NUM_FRAMES) from the normed encoder output x (B, G + T*H*W, C)."""
+        tokens = x[:, self.global_embed_num:, :] if self.global_embed_on else x
+        if self.cls_embed_on:
+            tokens = tokens[:, 1:, :]
+        if self.cfg.FIX_HEAD.CLIP_LEVEL:  # one logit per clip, from the mean of all space-time tokens
+            logits = self.fix_head(tokens.mean(1))  # B, 1
+            return logits.expand(-1, self.cfg.DATA.NUM_FRAMES)
+        t = thw[0]
+        logits = self.fix_head(tokens.reshape(tokens.size(0), t, -1, tokens.size(-1)).mean(2)).squeeze(-1)  # B, T
+        # Each logit repeated over its frames; expand/reshape rather than repeat_interleave, whose index
+        # tensor lands on the CPU when the model is traced (FLOP count in log_model_info).
+        r = self.cfg.DATA.NUM_FRAMES // t
+        return logits.unsqueeze(-1).expand(-1, -1, r).reshape(logits.size(0), t * r)
+
     def forward(self, x, return_glc=False):
+        """Gaze heatmap logits (B, 1, T, H, W); with FIX_HEAD.ENABLE, [heatmap, fixation logits (B, T)]
+        (and glc last when return_glc)."""
         inpt = x[0]  # size (B, 3, 8, 256, 256)
         x = self.patch_embed(inpt)  # size (B, 16384, 96)  16384 = 4*64*64
 
@@ -1730,6 +1753,7 @@ class GLC_Gaze(nn.Module):
                 x = torch.cat([x, x_fuse], dim=2)
 
         x = self.norm(x)  # x size [B, 256, 768]
+        fix = self.fixation_logits(x, thw) if self.fix_head is not None else None
 
         # Decoder (Transformer)
         feat, thw = self.decode_block1(x, thw)  # (B, 1024, 768)  1024 = 4*16*16
@@ -1753,10 +1777,10 @@ class GLC_Gaze(nn.Module):
 
         feat = self.classifier(feat)
 
-        if not return_glc:
-            return feat
-        else:
-            return [feat, glc]
+        out = [feat] if fix is None else [feat, fix]
+        if return_glc:
+            out.append(glc)
+        return out[0] if len(out) == 1 else out
 
 
 @MODEL_REGISTRY.register()

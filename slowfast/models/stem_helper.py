@@ -332,7 +332,12 @@ class CasGlobalEmbed(nn.Module):
         dim_in=96,
         dim_embed=96,
         conv_2d=False,
+        token_dims=(4, 64, 64),
     ):
+        """
+        token_dims: (T, H, W) of the patch-token grid; the three stride-2
+            convs reduce H and W by 8 before the flattening linear layer.
+        """
         super().__init__()
         if conv_2d:
             conv = nn.Conv2d
@@ -347,8 +352,8 @@ class CasGlobalEmbed(nn.Module):
         self.proj_2 = conv(dim_in, dim_in, kernel_size=(3, 3, 3), stride=(1, 2, 2), padding=(1, 1, 1))
         self.bn_2 = nn.BatchNorm3d(dim_in)
         self.proj_3 = conv(dim_in, dim_in, kernel_size=(3, 3, 3), stride=(1, 2, 2), padding=(1, 1, 1))
-        self.linear = nn.Linear(in_features=dim_in*4*8*8, out_features=96)  # if input is Tx256x256
-        # self.linear = nn.Linear(in_features=dim_in*4*7*7, out_features=96)  # if input is Tx224x224
+        t, h, w = token_dims
+        self.linear = nn.Linear(in_features=dim_in * t * -(-h // 8) * -(-w // 8), out_features=96)
 
     def forward(self, x, y=None):  # (B, 96, 4, 64, 64)
         # No pooling

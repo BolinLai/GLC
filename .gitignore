@@ -3,3 +3,5 @@
 build/
 checkpoints/
 slowfast.egg-info/
+__pycache__/
+*.pyc

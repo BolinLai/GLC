@@ -80,7 +80,7 @@ def detection_collate(batch):
     return inputs, labels, video_idx, collated_extra_data
 
 
-def construct_loader(cfg, split, is_precise_bn=False):
+def construct_loader(cfg, split, is_precise_bn=False, **dataset_kwargs):
     """
     Constructs the data loader for the given dataset.
     Args:
@@ -88,6 +88,8 @@ def construct_loader(cfg, split, is_precise_bn=False):
             slowfast/config/defaults.py
         split (str): the split of the data loader. Options include `train`,
             `val`, and `test`.
+        dataset_kwargs: extra arguments for the dataset constructor, e.g.
+            `split_name` for Gazelle.
     """
     assert split in ["train", "val", "test", "inference"]
     if split in ["train"]:
@@ -113,7 +115,7 @@ def construct_loader(cfg, split, is_precise_bn=False):
         drop_last = False
 
     # Construct the dataset
-    dataset = build_dataset(dataset_name, cfg, split)
+    dataset = build_dataset(dataset_name, cfg, split, **dataset_kwargs)
 
     if isinstance(dataset, torch.utils.data.IterableDataset):
         loader = torch.utils.data.DataLoader(

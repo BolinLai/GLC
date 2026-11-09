@@ -152,6 +152,25 @@ def random_crop(images, size, boxes=None):
     return cropped, cropped_boxes
 
 
+def _gaze_crop_offset(gaze, length, size):
+    """
+    Random crop offset along one axis that keeps as many gaze points inside the
+    crop as possible, dropping the outermost points alternately until the rest
+    fit. Gaze outside the image is clamped to its border for this choice only,
+    so a single point always fits.
+    """
+    if length <= size:
+        return 0
+    sort_gaze = np.sort(np.clip(gaze, 0, length))
+    low, high = max(0, sort_gaze.max() - size), min(length - size, sort_gaze.min())  # try to keep gaze of each frame not cropped
+    while low > high and len(sort_gaze) > 1:
+        sort_gaze = sort_gaze[1:] if len(sort_gaze) % 2 == 0 else sort_gaze[:-1]
+        low, high = max(0, sort_gaze.max() - size), min(length - size, sort_gaze.min())
+    if low > high:
+        low, high = 0, length - size
+    return int(low) if low == high else int(np.random.uniform(low, high))
+
+
 def random_crop_gaze(images, size, gaze_loc=None):
     """
     Perform random spatial crop on the given images and corresponding boxes.
@@ -171,24 +190,8 @@ def random_crop_gaze(images, size, gaze_loc=None):
         return images, gaze_loc
     height, width = images.shape[2], images.shape[3]
     gaze_x, gaze_y = gaze_loc[:, 0] * width, gaze_loc[:, 1] * height
-    if width > size:
-        sort_gaze_x = np.sort(gaze_x)
-        low, high = max(0, sort_gaze_x.max() - size), min(width - size, sort_gaze_x.min())  # try to keep gaze of each frame not cropped
-        while low > high:
-            sort_gaze_x = sort_gaze_x[1:] if len(sort_gaze_x) % 2 == 0 else sort_gaze_x[:-1]
-            low, high = max(0, sort_gaze_x.max() - size), min(width - size, sort_gaze_x.min())
-        x_offset = int(low) if low == high else int(np.random.uniform(low, high))
-    else:
-        x_offset = 0
-    if height > size:
-        sort_gaze_y = np.sort(gaze_y)
-        low, high = max(0, sort_gaze_y.max() - size), min(height - size, sort_gaze_y.min())  # try to keep gaze of each frame not cropped
-        while low > high:
-            sort_gaze_y = sort_gaze_y[1:] if len(sort_gaze_y) % 2 == 0 else sort_gaze_y[:-1]
-            low, high = max(0, sort_gaze_y.max() - size), min(height - size, sort_gaze_y.min())
-        y_offset = int(low) if low == high else int(np.random.uniform(low, high))
-    else:
-        y_offset = 0
+    x_offset = _gaze_crop_offset(gaze_x, width, size)
+    y_offset = _gaze_crop_offset(gaze_y, height, size)
     cropped = images[:, :, y_offset: y_offset + size, x_offset: x_offset + size]
 
     cropped_gaze = gaze_loc.copy()

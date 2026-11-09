@@ -152,11 +152,11 @@ class MultiScaleAttention(nn.Module):
             k = k.permute(0, 2, 1, 3).reshape(B, k_N, C)
             k = (self.k(k).reshape(B, k_N, self.num_heads, C // self.num_heads).permute(0, 2, 1, 3))
 
-        attn = (q @ k.transpose(-2, -1)) * self.scale
-        attn = attn.softmax(dim=-1)
+        # softmax(q k^T * scale) v without materializing the attention matrix.
+        x = F.scaled_dot_product_attention(q, k, v, scale=self.scale)
 
         N = q.shape[2]
-        x = (attn @ v).transpose(1, 2).reshape(B, N, C)
+        x = x.transpose(1, 2).reshape(B, N, C)
         x = self.proj(x)
         if self.drop_rate > 0.0:
             x = self.proj_drop(x)
@@ -382,11 +382,11 @@ class MultiScaleDecoderAttention(nn.Module):
         v, v_shape = attention_pool(v, self.pool_v, thw_shape, has_cls_embed=self.has_cls_embed, has_global_embed=self.has_global_embed,
                                     global_embed_num=self.global_embed_num, norm=self.norm_v if hasattr(self, "norm_v") else None)
 
-        attn = (q @ k.transpose(-2, -1)) * self.scale
-        attn = attn.softmax(dim=-1)
+        # softmax(q k^T * scale) v without materializing the attention matrix.
+        x = F.scaled_dot_product_attention(q, k, v, scale=self.scale)
 
         N = q.shape[2]
-        x = (attn @ v).transpose(1, 2).reshape(B, N, C)
+        x = x.transpose(1, 2).reshape(B, N, C)
         x = self.proj(x)
         if self.drop_rate > 0.0:
             x = self.proj_drop(x)

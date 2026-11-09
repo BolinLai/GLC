@@ -21,11 +21,15 @@ import slowfast.visualization.tensorboard_vis as tb
 from slowfast.datasets import loader
 from slowfast.datasets.mixup import MixUp
 from slowfast.models import build_model
-from slowfast.utils.meters import AVAMeter, EpochTimer, TrainGazeMeter, ValGazeMeter, TrainMeter, ValMeter
+from slowfast.utils.meters import AVAMeter, EpochTimer, FixationMeter, GazeEvalMeter, TrainGazeMeter, TrainMeter, ValMeter
 from slowfast.utils.multigrid import MultigridSchedule
 from slowfast.utils.utils import frame_softmax
 
 logger = logging.get_logger(__name__)
+
+
+def amp_dtype(cfg):
+    return {"float16": torch.float16, "bfloat16": torch.bfloat16}[cfg.TRAIN.MIXED_PRECISION_DTYPE]
 
 
 def train_epoch(
@@ -64,6 +68,8 @@ def train_epoch(
             num_classes=cfg.MODEL.NUM_CLASSES,
         )
 
+    nonfinite_steps = 0
+    fix_meter = FixationMeter("train", "train") if cfg.FIX_HEAD.ENABLE else None
     for cur_iter, (inputs, labels, labels_hm, _, meta) in enumerate(train_loader):
         # Transfer the data to the current GPU device.
         if cfg.NUM_GPUS:
@@ -84,11 +90,13 @@ def train_epoch(
             samples, labels = mixup_fn(inputs[0], labels)
             inputs[0] = samples
 
-        with torch.cuda.amp.autocast(enabled=cfg.TRAIN.MIXED_PRECISION):
+        with torch.autocast("cuda", dtype=amp_dtype(cfg), enabled=cfg.TRAIN.MIXED_PRECISION):
             if cfg.DETECTION.ENABLE:
                 preds = model(inputs, meta["boxes"])
             else:
                 preds = model(inputs)
+            if cfg.FIX_HEAD.ENABLE:
+                preds, fix_logits = preds
 
             # Explicitly declare reduction to mean.
             loss_fun = losses.get_loss_func(cfg.MODEL.LOSS_FUNC)
@@ -102,10 +110,30 @@ def train_epoch(
 
             # KL-Divergence
             preds = frame_softmax(preds, temperature=2)
-            loss = loss_fun(preds, labels_hm)
+            if cfg.TRAIN.DATASET == "gazelle" and cfg.GAZELLE.MASK_LOSS:
+                loss = loss_fun(preds, labels_hm, mask=labels[:, :, 2] == 0)  # fixation frames only
+            else:
+                loss = loss_fun(preds, labels_hm)
+            if cfg.FIX_HEAD.ENABLE:  # fixation/saccade head: weighted BCE next to the KL loss
+                fix_labels = labels[:, :, 3]  # this GPU's, before labels are gathered across GPUs below
+                fix_loss = losses.fixation_bce(fix_logits, fix_labels, cfg.FIX_HEAD.CLASS_WEIGHTS)
+                loss = cfg.FIX_HEAD.GAZE_LOSS_WEIGHT * loss + cfg.FIX_HEAD.LOSS_WEIGHT * fix_loss
 
-        # check Nan Loss.
-        misc.check_nan_losses(loss)
+        # Skip a step whose loss is not finite on any rank (all ranks must agree,
+        # or DDP's gradient all-reduce desynchronizes); abort if it persists.
+        finite = torch.isfinite(loss.detach()).float()
+        if cfg.NUM_GPUS > 1:
+            finite = du.all_reduce([finite], average=False)[0] / cfg.NUM_GPUS
+        if finite.item() < 1:
+            nonfinite_steps += 1
+            logger.warning(f"Non-finite loss at epoch {cur_epoch + 1} iter {cur_iter + 1}; skipping step "
+                           f"({nonfinite_steps} in a row)")
+            if nonfinite_steps >= cfg.TRAIN.MAX_NONFINITE_STEPS:
+                misc.check_nan_losses(loss.detach() * float("nan"))
+            optimizer.zero_grad()
+            train_meter.iter_tic()
+            continue
+        nonfinite_steps = 0
 
         # Perform the backward pass.
         optimizer.zero_grad()
@@ -148,6 +176,8 @@ def train_epoch(
                 preds, labels_hm, labels = du.all_gather([preds, labels_hm, labels])  # gather (concatenate) across all processes
 
             loss = loss.item()
+            if fix_meter is not None:
+                fix_meter.update(fix_logits.detach(), fix_labels, fix_loss.item())
 
             # PyTorch
             preds_rescale = preds.detach().view(preds.size()[:-2] + (preds.size(-1) * preds.size(-2),))
@@ -181,6 +211,8 @@ def train_epoch(
     # Log epoch stats.
     train_meter.log_epoch_stats(cur_epoch)
     train_meter.reset()
+    if fix_meter is not None:
+        fix_meter.log_epoch_stats(cur_epoch, cfg)
 
 
 @torch.no_grad()
@@ -190,7 +222,7 @@ def eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer=None):
     Args:
         val_loader (loader): data loader to provide validation data.
         model (model): model to evaluate the performance.
-        val_meter (ValMeter): meter instance to record and calculate the metrics.
+        val_meter (GazeEvalMeter): meter instance to record and calculate the metrics.
         cur_epoch (int): number of the current epoch of training.
         cfg (CfgNode): configs. Details can be found in
             slowfast/config/defaults.py
@@ -201,6 +233,7 @@ def eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer=None):
     # Evaluation mode enabled. The running stats would not be updated.
     model.eval()
     val_meter.iter_tic()
+    fix_meter = FixationMeter(val_meter.split_name, "val") if cfg.FIX_HEAD.ENABLE else None
 
     for cur_iter, (inputs, labels, labels_hm, _, meta) in enumerate(val_loader):
         if cfg.NUM_GPUS:
@@ -236,8 +269,12 @@ def eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer=None):
             val_meter.update_stats(preds, ori_boxes, metadata)
 
         else:
-            preds = model(inputs)
-            preds = frame_softmax(preds, temperature=2)  # KLDiv
+            with torch.autocast("cuda", dtype=amp_dtype(cfg), enabled=cfg.TRAIN.MIXED_PRECISION and cfg.NUM_GPUS > 0):
+                preds = model(inputs)
+            if cfg.FIX_HEAD.ENABLE:
+                preds, fix_logits = preds
+                fix_logits = fix_logits.float()
+            preds = frame_softmax(preds.float(), temperature=2)  # KLDiv
 
             if cfg.DATA.MULTI_LABEL:
                 if cfg.NUM_GPUS > 1:
@@ -245,34 +282,67 @@ def eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer=None):
             else:
                 # Gather all the predictions across all the devices to perform ensemble.
                 if cfg.NUM_GPUS > 1:
+                    if fix_meter is not None:
+                        fix_logits = du.all_gather([fix_logits])[0]
                     preds, labels_hm, labels = du.all_gather([preds, labels_hm, labels])
+                if fix_meter is not None:
+                    fix_meter.update(fix_logits, labels[:, :, 3],
+                                     losses.fixation_bce(fix_logits, labels[:, :, 3], cfg.FIX_HEAD.CLASS_WEIGHTS).item())
 
                 # PyTorch
                 preds_rescale = preds.detach().view(preds.size()[:-2] + (preds.size(-1) * preds.size(-2),))
                 preds_rescale = (preds_rescale - preds_rescale.min(dim=-1, keepdim=True)[0]) / (preds_rescale.max(dim=-1, keepdim=True)[0] - preds_rescale.min(dim=-1, keepdim=True)[0] + 1e-6)
                 preds_rescale = preds_rescale.view(preds.size())
-                f1, recall, precision, threshold = metrics.adaptive_f1(preds_rescale, labels_hm, labels, dataset=cfg.TRAIN.DATASET)
-                auc = metrics.auc(preds_rescale, labels_hm, labels, dataset=cfg.TRAIN.DATASET)
 
                 val_meter.iter_toc()
                 # Update and log stats.
-                val_meter.update_stats(f1, recall, precision, auc, labels, threshold)  # If running  on CPU (cfg.NUM_GPUS == 0), use 1 to represent 1 CPU.
-
-                # write to tensorboard format if available.
-                if writer is not None:
-                    writer.add_scalars({
-                        "Val/F1": f1,
-                        "Val/Recall": recall,
-                        "Val/Precision": precision,
-                        "Val/AUC": auc
-                    }, global_step=len(val_loader) * cur_epoch + cur_iter)
+                val_meter.update_stats(preds_rescale, labels_hm, labels, dataset=cfg.TRAIN.DATASET)
 
         val_meter.log_iter_stats(cur_epoch, cur_iter)
         val_meter.iter_tic()
 
     # Log epoch stats.
-    val_meter.log_epoch_stats(cur_epoch)
+    stats = val_meter.log_epoch_stats(cur_epoch)
+    if fix_meter is not None:
+        fix_stats = fix_meter.log_epoch_stats(cur_epoch, cfg)
+        if writer is not None:
+            prefix = "Val" if val_meter.split_name == "val" else f"Val/{val_meter.split_name}"
+            writer.add_scalars({f"{prefix}/FixBalancedAcc": fix_stats["balanced_accuracy"],
+                                f"{prefix}/FixF1": fix_stats["fix_f1"], f"{prefix}/SaccF1": fix_stats["sacc_f1"]},
+                               global_step=cur_epoch)
+    if writer is not None and not cfg.DETECTION.ENABLE:
+        prefix = "Val" if val_meter.split_name == "val" else f"Val/{val_meter.split_name}"
+        writer.add_scalars({
+            f"{prefix}/F1": stats["f1"],
+            f"{prefix}/Recall": stats["recall"],
+            f"{prefix}/Precision": stats["precision"],
+            f"{prefix}/AUC": stats["auc"],
+        }, global_step=cur_epoch)
     val_meter.reset()
+
+
+def build_val(cfg):
+    """
+    Build one (loader, meter) per validation split. Gazelle evaluates every
+    split in cfg.GAZELLE.VAL_SPLITS; other datasets use their single val split.
+    Returns:
+        dict: split name -> (val_loader, val_meter).
+    """
+    if cfg.TRAIN.DATASET == "gazelle":
+        val_loaders = {name: loader.construct_loader(cfg, "val", split_name=name) for name in cfg.GAZELLE.VAL_SPLITS}
+    else:
+        val_loaders = {"val": loader.construct_loader(cfg, "val")}
+
+    vals = {}
+    for name, val_loader in val_loaders.items():
+        if len(val_loader) == 0:
+            logger.warning(f"Validation split {name} has no clips; skipping it.")
+            continue
+        if cfg.DETECTION.ENABLE:
+            vals[name] = (val_loader, AVAMeter(len(val_loader), cfg, mode="val"))
+        else:
+            vals[name] = (val_loader, GazeEvalMeter(len(val_loader), cfg, name))
+    return vals
 
 
 def calculate_and_update_precise_bn(loader, model, num_iters=200, use_gpu=True):
@@ -310,11 +380,10 @@ def build_trainer(cfg):
         model (nn.Module): training model.
         optimizer (Optimizer): optimizer.
         train_loader (DataLoader): training data loader.
-        val_loader (DataLoader): validatoin data loader.
         precise_bn_loader (DataLoader): training data loader for computing
             precise BN.
         train_meter (TrainMeter): tool for measuring training stats.
-        val_meter (ValMeter): tool for measuring validation stats.
+        vals (dict): split name -> (val_loader, val_meter), see build_val.
     """
     # Build the video model and print model statistics.
     model = build_model(cfg)
@@ -326,20 +395,18 @@ def build_trainer(cfg):
 
     # Create the video train and val loaders.
     train_loader = loader.construct_loader(cfg, "train")
-    val_loader = loader.construct_loader(cfg, "val")
     precise_bn_loader = loader.construct_loader(cfg, "train", is_precise_bn=True)
     # Create meters.
-    train_meter = TrainMeter(len(train_loader), cfg)
-    val_meter = ValMeter(len(val_loader), cfg)
+    train_meter = TrainGazeMeter(len(train_loader), cfg)
+    vals = build_val(cfg)
 
     return (
         model,
         optimizer,
         train_loader,
-        val_loader,
         precise_bn_loader,
         train_meter,
-        val_meter,
+        vals,
     )
 
 
@@ -377,24 +444,22 @@ def train(cfg):
 
     # Construct the optimizer.
     optimizer = optim.construct_optimizer(model, cfg)
-    # Create a GradScaler for mixed precision training
-    scaler = torch.cuda.amp.GradScaler(enabled=cfg.TRAIN.MIXED_PRECISION)
+    # Create a GradScaler for mixed precision training (bf16 has fp32's range and needs none)
+    scaler = torch.amp.GradScaler("cuda", enabled=cfg.TRAIN.MIXED_PRECISION and amp_dtype(cfg) == torch.float16)
 
     # Load a checkpoint to resume training if applicable.
     start_epoch = cu.load_train_checkpoint(cfg, model, optimizer, scaler if cfg.TRAIN.MIXED_PRECISION else None)
 
     # Create the video train and val loaders.
     train_loader = loader.construct_loader(cfg, "train")
-    val_loader = loader.construct_loader(cfg, "val")
     precise_bn_loader = (loader.construct_loader(cfg, "train", is_precise_bn=True) if cfg.BN.USE_PRECISE_STATS else None)
 
     # Create meters.
     if cfg.DETECTION.ENABLE:
         train_meter = AVAMeter(len(train_loader), cfg, mode="train")
-        val_meter = AVAMeter(len(val_loader), cfg, mode="val")
     else:
         train_meter = TrainGazeMeter(len(train_loader), cfg)
-        val_meter = ValGazeMeter(len(val_loader), cfg)
+    vals = build_val(cfg)
 
     # set up writer for logging to Tensorboard format.
     if cfg.TENSORBOARD.ENABLE and du.is_master_proc(cfg.NUM_GPUS * cfg.NUM_SHARDS):
@@ -414,10 +479,9 @@ def train(cfg):
                     model,
                     optimizer,
                     train_loader,
-                    val_loader,
                     precise_bn_loader,
                     train_meter,
-                    val_meter,
+                    vals,
                 ) = build_trainer(cfg)
 
                 # Load checkpoint.
@@ -483,7 +547,8 @@ def train(cfg):
             )
         # Evaluate the model on validation set.
         if is_eval_epoch:
-            eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer)
+            for val_loader, val_meter in vals.values():
+                eval_epoch(val_loader, model, val_meter, cur_epoch, cfg, writer)
 
     if writer is not None:
         writer.close()

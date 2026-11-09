@@ -346,6 +346,21 @@ def load_checkpoint(
                         pre_train_dict_match[k] = pre_train_dict[load_name]
                         not_load_layers.remove(k)
 
+            # Global-embed linear flattens (C, T, H, W) features; when only T grew
+            # (more frames), inflate it: each old time slice feeds its new
+            # slices, scaled so temporally constant input gives the same output.
+            k = 'global_embed.linear.weight'
+            if (k in not_load_layers and k in pre_train_dict and 'pos_embed_temporal' in pre_train_dict
+                    and 'pos_embed_temporal' in model_dict and 'pos_embed_spatial' in model_dict):
+                v = pre_train_dict[k]
+                c = model_dict['global_embed.proj_3.weight'].size(0)
+                old_t, new_t = pre_train_dict['pos_embed_temporal'].size(1), model_dict['pos_embed_temporal'].size(1)
+                s = model_dict['pos_embed_spatial'].size(1) // 64  # three stride-2 convs: H/8 * W/8
+                if new_t % old_t == 0 and v.size(1) == c * old_t * s and model_dict[k].size() == (v.size(0), c * new_t * s):
+                    factor = new_t // old_t
+                    pre_train_dict_match[k] = (v.view(v.size(0), c, old_t, s).repeat_interleave(factor, dim=2) / factor).reshape(v.size(0), -1)
+                    not_load_layers.remove(k)
+                    logger.info(f"Inflated {k} temporally x{factor}: {tuple(v.size())} -> {tuple(model_dict[k].size())}")
             # Log weights that are not loaded with the pre-trained weights.
             if not_load_layers:
                 for k in not_load_layers:

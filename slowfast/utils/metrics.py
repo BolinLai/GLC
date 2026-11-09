@@ -153,7 +153,7 @@ def adaptive_f1(preds, labels_hm, labels, dataset):
 
     if dataset == 'egteagaze':
         fixation_idx = 1
-    elif dataset == 'ego4dgaze' or dataset == 'ego4d_av_gaze':
+    elif dataset in ('ego4dgaze', 'ego4d_av_gaze', 'gazelle'):
         fixation_idx = 0
     else:
         raise NotImplementedError(f'Metrics of {dataset} is not implemented.')
@@ -177,10 +177,33 @@ def adaptive_f1(preds, labels_hm, labels, dataset):
 
 
 # for gaze estimation
+def gaze_f1_sums(preds, labels_hm, labels, dataset, thresholds=np.linspace(0, 0.02, 11)):
+    """
+    Per-threshold sums of frame recall and precision over tracked frames, so
+    adaptive_f1 can be evaluated over a whole split one batch at a time.
+    Returns (num_tracked_frames, recall_sum, precision_sum), sums of shape [len(thresholds)].
+    """
+    fixation_idx = 1 if dataset == 'egteagaze' else 0
+    labels_flat = labels.view(labels.size(0) * labels.size(1), labels.size(2))
+    tracked_idx = torch.where(labels_flat[:, 2] == fixation_idx)[0]
+    preds = preds.squeeze(1)
+    preds = preds.reshape(-1, preds.size(-2), preds.size(-1)).index_select(0, tracked_idx)
+    binary_labels = (labels_hm.reshape(-1, labels_hm.size(-2), labels_hm.size(-1)).index_select(0, tracked_idx) > 0.001)
+    fg_labels = binary_labels.sum(dim=(1, 2)).double()
+    recall_sum, precision_sum = np.zeros(len(thresholds)), np.zeros(len(thresholds))
+    for i, t in enumerate(thresholds):
+        binary_preds = preds > t
+        tp = (binary_preds & binary_labels).sum(dim=(1, 2)).double()
+        recall_sum[i] = (tp / (fg_labels + 1e-6)).sum().item()
+        precision_sum[i] = (tp / (binary_preds.sum(dim=(1, 2)).double() + 1e-6)).sum().item()
+    return len(tracked_idx), recall_sum, precision_sum
+
+
+# for gaze estimation
 def average_angle_error(preds, labels, dataset):
     if dataset == 'egteagaze':
         fixation_idx = 1
-    elif dataset == 'ego4dgaze' or dataset == 'ego4d_av_gaze':
+    elif dataset in ('ego4dgaze', 'ego4d_av_gaze', 'gazelle'):
         fixation_idx = 0
     else:
         raise NotImplementedError(f'Metrics of {dataset} is not implemented.')
@@ -210,7 +233,7 @@ def average_angle_error(preds, labels, dataset):
 def auc(preds, labels_hm, labels, dataset):
     if dataset == 'egteagaze':
         fixation_idx = 1
-    elif dataset == 'ego4dgaze' or 'ego4d_av_gaze':
+    elif dataset in ('ego4dgaze', 'ego4d_av_gaze', 'gazelle'):
         fixation_idx = 0
     else:
         raise NotImplementedError(f'Metrics of {dataset} is not implemented.')

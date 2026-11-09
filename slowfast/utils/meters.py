@@ -551,6 +551,94 @@ class TestGazeMeter(object):
         logging.log_json_stats(self.stats)
 
 
+class GazeEvalMeter(object):
+    """
+    Gaze metrics accumulated over a whole split: F1/recall/precision at the
+    single threshold that maximizes F1 over all frames (as in
+    TestGazeMeter.finalize_metrics), and frame-averaged AUC.
+    """
+
+    def __init__(self, max_iter, cfg, split_name):
+        self._cfg = cfg
+        self.max_iter = max_iter
+        self.split_name = split_name
+        self.thresholds = np.linspace(0, 0.02, 11)
+        self.iter_timer = Timer()
+        self.data_timer = Timer()
+        self.net_timer = Timer()
+        self.reset()
+
+    def reset(self):
+        self.iter_timer.reset()
+        self.num_frames = 0
+        self.recall_sum = np.zeros(len(self.thresholds))
+        self.precision_sum = np.zeros(len(self.thresholds))
+        self.auc_sum = 0.0
+
+    def iter_tic(self):
+        self.iter_timer.reset()
+        self.data_timer.reset()
+
+    def iter_toc(self):
+        self.iter_timer.pause()
+        self.net_timer.pause()
+
+    def data_toc(self):
+        self.data_timer.pause()
+        self.net_timer.reset()
+
+    def update_stats(self, preds, labels_hm, labels, dataset):
+        n, recall_sum, precision_sum = metrics.gaze_f1_sums(preds, labels_hm, labels, dataset, self.thresholds)
+        if n == 0:
+            return
+        self.num_frames += n
+        self.recall_sum += recall_sum
+        self.precision_sum += precision_sum
+        self.auc_sum += metrics.auc(preds, labels_hm, labels, dataset=dataset) * n
+
+    def log_iter_stats(self, cur_epoch, cur_iter):
+        if (cur_iter + 1) % self._cfg.LOG_PERIOD != 0:
+            return
+        eta_sec = self.iter_timer.seconds() * (self.max_iter - cur_iter - 1)
+        stats = {
+            "_type": "val_iter",
+            "split": self.split_name,
+            "epoch": "{}/{}".format(cur_epoch + 1, self._cfg.SOLVER.MAX_EPOCH),
+            "iter": "{}/{}".format(cur_iter + 1, self.max_iter),
+            "time_diff": self.iter_timer.seconds(),
+            "eta": str(datetime.timedelta(seconds=int(eta_sec))),
+            "gpu_mem": "{:.2f}G".format(misc.gpu_mem_usage()),
+        }
+        logging.log_json_stats(stats)
+
+    def get_epoch_stats(self):
+        n = max(self.num_frames, 1)
+        recall = self.recall_sum / n
+        precision = self.precision_sum / n
+        f1 = 2 * recall * precision / (recall + precision + 1e-6)
+        best = int(np.argmax(f1))
+        return {
+            "f1": float(f1[best]),
+            "recall": float(recall[best]),
+            "precision": float(precision[best]),
+            "auc": self.auc_sum / n,
+            "threshold": float(self.thresholds[best]),
+            "frames": self.num_frames,
+        }
+
+    def log_epoch_stats(self, cur_epoch):
+        stats = {
+            "_type": "val_epoch",
+            "split": self.split_name,
+            "epoch": "{}/{}".format(cur_epoch + 1, self._cfg.SOLVER.MAX_EPOCH),
+            "gpu_mem": "{:.2f}G".format(misc.gpu_mem_usage()),
+            "RAM": "{:.2f}/{:.2f}G".format(*misc.cpu_mem_usage()),
+            **self.get_epoch_stats(),
+        }
+        logging.log_json_stats(stats)
+        return stats
+
+
 class ScalarMeter(object):
     """
     A scalar meter uses a deque to track a series of scaler values with a given
@@ -881,7 +969,6 @@ class TrainGazeMeter(object):
             "gpu_mem": "{:.2f}G".format(misc.gpu_mem_usage()),
             "RAM": "{:.2f}/{:.2f}G".format(*misc.cpu_mem_usage()),
             "loss": self.loss_total / self.num_samples,
-            "iou": self.iou_total / self.num_samples,
             "auc": self.auc_total / self.num_samples
         }
         recall = self.recall_total / self.num_samples
@@ -1268,3 +1355,47 @@ class EpochTimer:
         assert len(self.epoch_times) > 0, "No epoch time has been recorded!"
 
         return np.median(self.epoch_times)
+
+
+class FixationMeter(object):
+    """
+    Fixation/saccade head metrics over an epoch (frames with a fixation label only): mean loss,
+    accuracy, balanced accuracy and precision/recall/F1 of each class at probability 0.5.
+    """
+
+    def __init__(self, split_name, kind):
+        self.split_name, self.kind = split_name, kind  # kind: "train" or "val"
+        self.reset()
+
+    def reset(self):
+        self.counts = np.zeros(4)  # tp, fp, fn, tn with fixation as positive
+        self.loss_sum, self.loss_n = 0.0, 0
+
+    def update(self, logits, fix_labels, loss=None):
+        valid = fix_labels >= 0
+        pred = (logits > 0)[valid]
+        true = (fix_labels == 1)[valid]
+        self.counts += [(pred & true).sum().item(), (pred & ~true).sum().item(),
+                        (~pred & true).sum().item(), (~pred & ~true).sum().item()]
+        if loss is not None:
+            self.loss_sum += float(loss)
+            self.loss_n += 1
+
+    def stats(self):
+        tp, fp, fn, tn = self.counts
+        prf = lambda tp, fp, fn: (tp / max(tp + fp, 1), tp / max(tp + fn, 1), 2 * tp / max(2 * tp + fp + fn, 1))
+        fp_, fr, ff = prf(tp, fp, fn)
+        sp, sr, sf = prf(tn, fn, fp)  # saccade (non-fixation) as positive
+        n = tp + fp + fn + tn
+        return {"accuracy": (tp + tn) / max(n, 1), "balanced_accuracy": (fr + sr) / 2,
+                "fix_precision": fp_, "fix_recall": fr, "fix_f1": ff,
+                "sacc_precision": sp, "sacc_recall": sr, "sacc_f1": sf,
+                "fix_share_true": (tp + fn) / max(n, 1), "fix_share_pred": (tp + fp) / max(n, 1), "frames": int(n),
+                **({"fix_loss": self.loss_sum / self.loss_n} if self.loss_n else {})}
+
+    def log_epoch_stats(self, cur_epoch, cfg):
+        stats = {"_type": f"fix_{self.kind}_epoch", "split": self.split_name,
+                 "epoch": "{}/{}".format(cur_epoch + 1, cfg.SOLVER.MAX_EPOCH),
+                 **{k: (round(v, 5) if isinstance(v, float) else v) for k, v in self.stats().items()}}
+        logging.log_json_stats(stats)
+        return stats

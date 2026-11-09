@@ -57,7 +57,11 @@ class KLDiv(nn.Module):
         super(KLDiv, self).__init__()
         self.register_buffer('norm_scalar', torch.tensor(1, dtype=torch.float32))
 
-    def forward(self, pred, target=None):
+    def forward(self, pred, target=None, mask=None):
+        """
+        mask (optional): N x T bool, frames that count towards the loss. The
+            loss is the mean over masked-in frames (all frames if None).
+        """
         # get output shape
         batch_size, T = pred.shape[0], pred.shape[2]
         H, W = pred.shape[3], pred.shape[4]
@@ -76,6 +80,9 @@ class KLDiv(nn.Module):
             log_q = torch.log(target.view(batch_size, T, -1) + 1e-10)
             # \sum p logp - \sum p logq -> N T
             kl_losses = (atten_map * log_atten_map).sum(dim=-1) - (atten_map * log_q).sum(dim=-1)
+        if mask is not None:
+            mask = mask.to(kl_losses.dtype)
+            return (kl_losses * mask).sum() / (mask.sum().clamp(min=1) * torch.log(self.norm_scalar * H * W))
         # N T -> N
         norm_scalar = T * torch.log(self.norm_scalar * H * W)
         kl_losses = kl_losses.sum(dim=-1) / norm_scalar
@@ -101,3 +108,16 @@ def get_loss_func(loss_name):
     if loss_name not in _LOSSES.keys():
         raise NotImplementedError("Loss {} is not supported".format(loss_name))
     return _LOSSES[loss_name]
+
+
+def fixation_bce(logits, fix_labels, class_weights):
+    """Weighted binary cross-entropy of the fixation/saccade head (GLC paper Sec. 4.3).
+
+    logits, fix_labels: (B, T); labels 1 fixation, 0 not, -1 unknown (ignored).
+    class_weights: [non-fixation, fixation] weights. Mean over the frames with a label.
+    """
+    valid = fix_labels >= 0
+    target = (fix_labels == 1).float()
+    weight = torch.where(target > 0, class_weights[1], class_weights[0]) * valid.float()
+    loss = F.binary_cross_entropy_with_logits(logits.float(), target, weight=weight, reduction="sum")
+    return loss / valid.sum().clamp(min=1)

@@ -78,6 +78,12 @@ _C.TRAIN.CHECKPOINT_CLEAR_NAME_PATTERN = ()  # ("backbone.",)
 # If True, use FP16 for activations
 _C.TRAIN.MIXED_PRECISION = False
 
+# Autocast dtype for mixed precision: "float16" (with GradScaler) or "bfloat16".
+_C.TRAIN.MIXED_PRECISION_DTYPE = "float16"
+
+# Steps with a non-finite loss are skipped; this many in a row aborts training.
+_C.TRAIN.MAX_NONFINITE_STEPS = 20
+
 # ---------------------------------------------------------------------------- #
 # Augmentation options.
 # ---------------------------------------------------------------------------- #
@@ -609,6 +615,82 @@ _C.BENCHMARK.LOG_PERIOD = 100
 
 # If True, shuffle dataloader for epoch during benchmark.
 _C.BENCHMARK.SHUFFLE = True
+
+
+# ---------------------------------------------------------------------------- #
+# LoRA options (slowfast/models/lora.py)
+# ---------------------------------------------------------------------------- #
+_C.LORA = CfgNode()
+
+# Wrap target linears with LoRA and freeze all other parameters except TRAINABLE.
+_C.LORA.ENABLE = False
+
+_C.LORA.RANK = 16
+
+_C.LORA.ALPHA = 32.0
+
+_C.LORA.DROPOUT = 0.0
+
+# Linear layers (module-name suffixes) that get a LoRA update.
+_C.LORA.TARGETS = ["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"]
+
+# Parameters (name substrings) that stay fully trainable besides the LoRA weights.
+_C.LORA.TRAINABLE = ["patch_embed", "global_embed", "pos_embed", "norm", "classifier"]
+
+
+# ---------------------------------------------------------------------------- #
+# Gazelle dataset options
+# ---------------------------------------------------------------------------- #
+_C.GAZELLE = CfgNode()
+
+# Directory written by tools/gazelle_prep.py.
+_C.GAZELLE.INDEX_DIR = ""
+
+# Directory holding experiment_*/<subject>.tar; empty uses the one recorded in the index.
+_C.GAZELLE.FRAMES_DIR = ""
+
+_C.GAZELLE.TRAIN_SPLIT = "train"
+
+# Every split here is evaluated at each eval epoch and logged under its own name.
+_C.GAZELLE.VAL_SPLITS = ["val_chunk", "val_kid", "val_exp"]
+
+_C.GAZELLE.TEST_SPLIT = "val_chunk"
+
+# Only frames with label type 0 (fixation) contribute to the training loss.
+_C.GAZELLE.MASK_LOSS = True
+
+# Per-frame fixation labels (<split>.npy from fixation/scripts/gazelle_fixation_labels.py: 1 fixation,
+# 0 not, -1 unknown). Needed when FIX_HEAD.ENABLE; they become label column 3.
+_C.GAZELLE.FIX_LABELS_DIR = ""
+
+
+# ---------------------------------------------------------------------------- #
+# Fixation/saccade head (GLC paper, Sec. 4.3): a linear layer on the encoder's
+# output, one logit per frame, trained with binary cross-entropy next to the
+# gaze KL loss.
+# ---------------------------------------------------------------------------- #
+_C.FIX_HEAD = CfgNode()
+
+_C.FIX_HEAD.ENABLE = False
+
+# Total loss = KL + LOSS_WEIGHT * BCE.
+_C.FIX_HEAD.LOSS_WEIGHT = 1.0
+
+# BCE weight of [non-fixation (saccade), fixation] frames; the paper uses 1:2.
+_C.FIX_HEAD.CLASS_WEIGHTS = [1.0, 2.0]
+
+# One label per clip instead of per frame: the clip is a saccade (0) if any frame of CLIP_LABEL is not a
+# fixation, else a fixation (1). The head then reads the mean of all encoder tokens; its single logit is
+# repeated over the clip's frames, so the label column, loss and meters keep their per-frame shape.
+_C.FIX_HEAD.CLIP_LEVEL = False
+
+# Frames a clip label looks at: "span" (every frame the clip covers, NUM_FRAMES * SAMPLING_RATE) or
+# "sampled" (only the NUM_FRAMES frames fed to the model).
+_C.FIX_HEAD.CLIP_LABEL = "span"
+
+# Weight of the gaze KL loss; 0 trains the fixation head alone (the KL term stays in the graph at weight 0
+# so DDP still sees every parameter used).
+_C.FIX_HEAD.GAZE_LOSS_WEIGHT = 1.0
 
 
 # ---------------------------------------------------------------------------- #

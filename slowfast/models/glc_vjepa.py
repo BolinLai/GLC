@@ -23,9 +23,9 @@ GLC's, unchanged. The output heatmap is resized to DATA.HEATMAP_SIZE.
 
 Initialization (VJEPA.GLC_INIT): every module with a counterpart of the same shape in GLC_Gaze (patch
 embedding, global-local block, final norm, decoder blocks, classifier) starts from GLC's trained
-weights. The added maps start as near-identities: the 1x1 convs and linears pass channel i to channel
-i (truncated where the width shrinks), and the deconvs copy each token to the 2x2 or 4x4 block it
-upsamples to (nearest-neighbor upsampling). The attentive pooler keeps Meta's initialization and the
+weights. The added maps start as near-identities: the 1x1 convs and linears pass the channels through,
+averaging groups of consecutive channels where the width shrinks (channel_average), and the deconvs
+copy each token to the 2x2 or 4x4 block it upsamples to (nearest-neighbor upsampling). The attentive pooler keeps Meta's initialization and the
 fixation head is random (GLC's released weights have no fixation head).
 """
 from functools import partial
@@ -90,18 +90,29 @@ class Pyramid(nn.Module):
         return self.norm(x.flatten(2).transpose(1, 2)), thw
 
 
+def channel_average(n_out, n_in):
+    """(n_out, n_in) matrix whose row j averages input channels [floor(j*n_in/n_out),
+    floor((j+1)*n_in/n_out)): the identity when n_out == n_in, otherwise disjoint groups of
+    consecutive channels covering all of them (1024 -> 768: groups of 1 and 2 channels)."""
+    edges = [j * n_in // n_out for j in range(n_out + 1)]
+    A = torch.zeros(n_out, n_in)
+    for j in range(n_out):
+        A[j, edges[j]:edges[j + 1]] = 1.0 / (edges[j + 1] - edges[j])
+    return A
+
+
 @torch.no_grad()
-def identity_init(m):
-    """Channel i -> channel i for i < min(in, out), every other weight and the bias 0. A ConvTranspose3d
-    so initialized copies each input token to its whole output block (nearest-neighbor upsampling)."""
+def average_init(m):
+    """Output channel j = average of its group of input channels (channel_average), bias 0. A
+    ConvTranspose3d so initialized copies each averaged token to its whole output block
+    (nearest-neighbor upsampling)."""
     w = m.weight
-    w.zero_()
     if isinstance(m, nn.ConvTranspose3d):  # weight (in, out, kt, kh, kw)
-        n = min(w.shape[0], w.shape[1])
-        w[torch.arange(n), torch.arange(n)] = 1.0
+        A = channel_average(w.shape[1], w.shape[0])
+        w.copy_(A.t()[..., None, None, None].expand_as(w))
     else:  # Linear (out, in) or Conv3d (out, in, 1, 1, 1)
-        n = min(w.shape[0], w.shape[1])
-        w.view(w.shape[0], w.shape[1], -1)[torch.arange(n), torch.arange(n)] = 1.0
+        A = channel_average(w.shape[0], w.shape[1])
+        w.copy_(A.view(w.shape))
     if m.bias is not None:
         m.bias.zero_()
 
@@ -182,7 +193,7 @@ class GLC_VJEPA(nn.Module):
                 self._init_weights(m)
         for m in [*self.pyramid.modules(), self.global_embed, *self.global_proj]:
             if isinstance(m, (nn.Linear, nn.Conv3d, nn.ConvTranspose3d)):
-                identity_init(m)
+                average_init(m)
         if cfg.VJEPA.GLC_INIT:
             n = load_glc_shared(self, cfg.VJEPA.GLC_INIT)
             print(f"GLC_VJEPA: {n} tensors from {cfg.VJEPA.GLC_INIT}")

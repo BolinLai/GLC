@@ -15,6 +15,7 @@ set -euo pipefail
 ROOT=/work2/11913/maxwh/stampede3
 source $ROOT/envs/glc/bin/activate
 cd $ROOT/GLC_vjepa21
+export PYTHONPATH=$ROOT/GLC_vjepa21  # the glc env has GLC/ installed in develop mode; use this clone
 CFG=${CFG:-configs/Gazelle/MVIT_B_16x4_CONV.yaml}
 SPLIT=${SPLIT:-val_kid}
 EXTRA=${MAX_CLIPS:+--max-clips $MAX_CLIPS}

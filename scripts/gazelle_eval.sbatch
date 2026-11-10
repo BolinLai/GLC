@@ -14,6 +14,7 @@ set -euo pipefail
 ROOT=/work2/11913/maxwh/stampede3
 source $ROOT/envs/glc/bin/activate
 cd $ROOT/GLC_vjepa21
+export PYTHONPATH=$ROOT/GLC_vjepa21  # the glc env has GLC/ installed in develop mode; use this clone
 
 NUM_GPUS=$(nvidia-smi -L | wc -l)
 if [[ $(hostname) == v572-* ]]; then

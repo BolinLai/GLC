@@ -712,6 +712,11 @@ _C.VJEPA.OUT_LAYERS = [5, 11, 17, 23]
 # Keep the encoder frozen (no gradients, eval mode).
 _C.VJEPA.FREEZE = True
 
+# Global token: Meta's attentive pooler over the deepest output layer. Depth = self-attention blocks + 1
+# cross-attention block; 4 blocks and 16 heads are Meta's probe settings for ViT-L (configs/eval_2_1).
+_C.VJEPA.POOLER_DEPTH = 4
+_C.VJEPA.POOLER_HEADS = 16
+
 # Side of the output gaze heatmap; the decoder output is resized to it. 64 keeps the label heatmaps,
 # metrics and prediction tools of the MViT model (crop 256 / 4).
 _C.DATA.HEATMAP_SIZE = 64

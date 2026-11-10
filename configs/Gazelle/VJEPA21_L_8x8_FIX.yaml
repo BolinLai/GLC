@@ -29,6 +29,8 @@ VJEPA:
   ARCH: vit_large
   OUT_LAYERS: [5, 11, 17, 23]
   FREEZE: True
+  POOLER_DEPTH: 4  # global token: Meta's attentive probe (ViT-L settings)
+  POOLER_HEADS: 16
 BN:
   USE_PRECISE_STATS: False
 SOLVER:

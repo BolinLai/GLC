@@ -13,10 +13,12 @@ GLC's stage shapes, the "simple feature pyramid" of ViTDet (Li et al. 2022):
     skip 1       (1/4,  192)    first layer, deconv x2, GELU, deconv x2
     skip 0       (1/4,   96)    trainable patch embedding of the pixels, as in GLC
 
-GLC's global token is made from its patch embedding and carried through the trainable MViT. Here the
-encoder is frozen, so the token is made after it: the mean of the deepest layer's tokens, through a
-linear layer, prepended to the bottleneck (and, projected, to each skip, whose global slot GLC adds
-in the decoder too). The global-local correlation block, decoder, classifier and fixation head are
+GLC's global token is made from its patch embedding and carried through the trainable MViT. V-JEPA
+2.1 has no CLS or register token, and the encoder is frozen, so the token is made after it: Meta's
+attentive pooler (the probe of their frozen-encoder evaluations: VJEPA.POOLER_DEPTH - 1 self-attention
+blocks, then a learned query cross-attending to the tokens) over the deepest layer, through a linear
+layer, prepended to the bottleneck (and, projected, to each skip, whose global slot GLC adds in the
+decoder too). The global-local correlation block, decoder, classifier and fixation head are
 GLC's, unchanged. The output heatmap is resized to DATA.HEATMAP_SIZE.
 """
 from functools import partial
@@ -28,6 +30,7 @@ import torch.nn.functional as F
 from slowfast.models.attention import MultiScaleDecoderBlock
 from slowfast.models.global_attention import GlobalLocalBlock
 from slowfast.models.vjepa2_1 import vision_transformer as vjepa_vit
+from slowfast.models.vjepa2_1.attentive_pooler import AttentivePooler
 from . import stem_helper
 from .build import MODEL_REGISTRY
 
@@ -107,7 +110,9 @@ class GLC_VJEPA(nn.Module):
         dims = [192, 384, 768, 768]
         self.pyramid = nn.ModuleList([Pyramid(d, dims[0], 4), Pyramid(d, dims[1], 2),
                                       Pyramid(d, dims[2], 1), Pyramid(d, dims[3], 0.5)])
-        self.global_embed = nn.Sequential(norm_layer(d), nn.Linear(d, dims[3]))
+        self.pooler = AttentivePooler(num_queries=1, embed_dim=d, num_heads=cfg.VJEPA.POOLER_HEADS,
+                                      depth=cfg.VJEPA.POOLER_DEPTH, complete_block=True)
+        self.global_embed = nn.Linear(d, dims[3])
         self.global_proj = nn.ModuleList([nn.Linear(dims[3], c) for c in dims[:3]])
         # Skip 0: GLC's patch embedding of the pixels, (B, T/2*H/4*W/4, 96).
         self.patch_embed = stem_helper.PatchEmbed(dim_in=cfg.DATA.INPUT_CHANNEL_NUM[0], dim_out=96,
@@ -136,8 +141,8 @@ class GLC_VJEPA(nn.Module):
         self.classifier = nn.Conv3d(96, 1, kernel_size=1)
         self.fix_head = nn.Linear(768 * 2, 1) if cfg.FIX_HEAD.ENABLE else None
 
-        for name, m in self.named_modules():
-            if not name.startswith("encoder"):
+        for name, m in self.named_modules():  # the pooler initializes itself, as in Meta's code
+            if not name.startswith(("encoder", "pooler")):
                 self._init_weights(m)
 
     @staticmethod
@@ -180,7 +185,7 @@ class GLC_VJEPA(nn.Module):
         with torch.set_grad_enabled(torch.is_grad_enabled() and not self.freeze):
             layers = self.encoder(inpt)  # 4 x (B, T/2*H/16*W/16, 1024)
 
-        g = self.global_embed(layers[-1].mean(1, keepdim=True))  # (B, 1, 768)
+        g = self.global_embed(self.pooler(layers[-1]))  # (B, 1, 768)
         stages = []
         for i, (pyr, feat) in enumerate(zip(self.pyramid, layers)):
             f, thw = pyr(feat, grid)

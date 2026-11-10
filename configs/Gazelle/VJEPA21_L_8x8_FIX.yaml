@@ -31,6 +31,7 @@ VJEPA:
   FREEZE: True
   POOLER_DEPTH: 4  # global token: Meta's attentive probe (ViT-L settings)
   POOLER_HEADS: 16
+  GLC_INIT: /work2/11913/maxwh/stampede3/weights/GLC_Ego4D.pyth  # shared modules from GLC's Ego4D model
 BN:
   USE_PRECISE_STATS: False
 SOLVER:

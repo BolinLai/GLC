@@ -10,7 +10,7 @@ GLC's stage shapes, the "simple feature pyramid" of ViTDet (Li et al. 2022):
     bottleneck   (1/32, 768)    deepest layer, max-pooled x1/2, linear
     skip 3       (1/16, 768)    third layer, linear
     skip 2       (1/8,  384)    second layer, deconv x2
-    skip 1       (1/4,  192)    first layer, deconv x2, GELU, deconv x2
+    skip 1       (1/4,  192)    first layer, deconv x4
     skip 0       (1/4,   96)    trainable patch embedding of the pixels, as in GLC
 
 GLC's global token is made from its patch embedding and carried through the trainable MViT. V-JEPA
@@ -20,6 +20,13 @@ blocks, then a learned query cross-attending to the tokens) over the deepest lay
 layer, prepended to the bottleneck (and, projected, to each skip, whose global slot GLC adds in the
 decoder too). The global-local correlation block, decoder, classifier and fixation head are
 GLC's, unchanged. The output heatmap is resized to DATA.HEATMAP_SIZE.
+
+Initialization (VJEPA.GLC_INIT): every module with a counterpart of the same shape in GLC_Gaze (patch
+embedding, global-local block, final norm, decoder blocks, classifier) starts from GLC's trained
+weights. The added maps start as near-identities: the 1x1 convs and linears pass channel i to channel
+i (truncated where the width shrinks), and the deconvs copy each token to the 2x2 or 4x4 block it
+upsamples to (nearest-neighbor upsampling). The attentive pooler keeps Meta's initialization and the
+fixation head is random (GLC's released weights have no fixation head).
 """
 from functools import partial
 
@@ -71,12 +78,7 @@ class Pyramid(nn.Module):
         elif scale == 2:
             self.op = nn.ConvTranspose3d(dim_in, dim_out, (1, 2, 2), (1, 2, 2))
         elif scale == 4:
-            mid = dim_in // 2
-            self.op = nn.Sequential(
-                nn.ConvTranspose3d(dim_in, mid, (1, 2, 2), (1, 2, 2)),
-                nn.GELU(),
-                nn.ConvTranspose3d(mid, dim_out, (1, 2, 2), (1, 2, 2)),
-            )
+            self.op = nn.ConvTranspose3d(dim_in, dim_out, (1, 4, 4), (1, 4, 4))
         else:
             raise ValueError(scale)
         self.norm = nn.LayerNorm(dim_out, eps=1e-6)
@@ -86,6 +88,40 @@ class Pyramid(nn.Module):
         x = self.op(x.transpose(1, 2).reshape(B, C, *thw))
         thw = list(x.shape[2:])
         return self.norm(x.flatten(2).transpose(1, 2)), thw
+
+
+@torch.no_grad()
+def identity_init(m):
+    """Channel i -> channel i for i < min(in, out), every other weight and the bias 0. A ConvTranspose3d
+    so initialized copies each input token to its whole output block (nearest-neighbor upsampling)."""
+    w = m.weight
+    w.zero_()
+    if isinstance(m, nn.ConvTranspose3d):  # weight (in, out, kt, kh, kw)
+        n = min(w.shape[0], w.shape[1])
+        w[torch.arange(n), torch.arange(n)] = 1.0
+    else:  # Linear (out, in) or Conv3d (out, in, 1, 1, 1)
+        n = min(w.shape[0], w.shape[1])
+        w.view(w.shape[0], w.shape[1], -1)[torch.arange(n), torch.arange(n)] = 1.0
+    if m.bias is not None:
+        m.bias.zero_()
+
+
+GLC_SHARED = ("patch_embed.", "global_fuse.", "norm.", "decode_block1.", "decode_block2.", "decode_block3.",
+              "decode_block4.", "classifier.")
+
+
+def load_glc_shared(model, path):
+    """Copy GLC_Gaze's weights (a GLC checkpoint, e.g. GLC_Ego4D.pyth) into the modules of the same
+    name; every such key must exist with the same shape."""
+    # weights_only=False: GLC checkpoints store their CfgNode next to the weights.
+    state = torch.load(path, map_location="cpu", weights_only=False)["model_state"]
+    state = {k.replace("module.", "", 1): v for k, v in state.items()}
+    own = model.state_dict()
+    keys = [k for k in own if k.startswith(GLC_SHARED)]
+    missing = [k for k in keys if k not in state or state[k].shape != own[k].shape]
+    assert not missing, f"not in {path} with the same shape: {missing[:10]}"
+    model.load_state_dict({k: state[k] for k in keys}, strict=False)
+    return len(keys)
 
 
 @MODEL_REGISTRY.register()
@@ -144,6 +180,12 @@ class GLC_VJEPA(nn.Module):
         for name, m in self.named_modules():  # the pooler initializes itself, as in Meta's code
             if not name.startswith(("encoder", "pooler")):
                 self._init_weights(m)
+        for m in [*self.pyramid.modules(), self.global_embed, *self.global_proj]:
+            if isinstance(m, (nn.Linear, nn.Conv3d, nn.ConvTranspose3d)):
+                identity_init(m)
+        if cfg.VJEPA.GLC_INIT:
+            n = load_glc_shared(self, cfg.VJEPA.GLC_INIT)
+            print(f"GLC_VJEPA: {n} tensors from {cfg.VJEPA.GLC_INIT}")
 
     @staticmethod
     def _init_weights(m):

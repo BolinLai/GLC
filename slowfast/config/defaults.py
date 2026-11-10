@@ -717,6 +717,9 @@ _C.VJEPA.FREEZE = True
 _C.VJEPA.POOLER_DEPTH = 4
 _C.VJEPA.POOLER_HEADS = 16
 
+# GLC checkpoint whose weights initialize the modules GLC_VJEPA shares with GLC_Gaze ("" = random).
+_C.VJEPA.GLC_INIT = "/work2/11913/maxwh/stampede3/weights/GLC_Ego4D.pyth"
+
 # Side of the output gaze heatmap; the decoder output is resized to it. 64 keeps the label heatmaps,
 # metrics and prediction tools of the MViT model (crop 256 / 4).
 _C.DATA.HEATMAP_SIZE = 64

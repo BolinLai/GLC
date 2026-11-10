@@ -15,8 +15,8 @@ source $ROOT/envs/glc/bin/activate
 cd $ROOT/GLC_vjepa21
 export PYTHONPATH=$PWD
 nvidia-smi -L
-CFG=configs/Gazelle/VJEPA21_L_64f.yaml
-echo "== 384 px, 64 frames"
-python tools/vjepa_smoke.py --cfg $CFG --batch 1 2 4 8
-echo "== 256 px, 64 frames"
-python tools/vjepa_smoke.py --cfg $CFG --batch 1 2 4 8 DATA.TRAIN_CROP_SIZE 256 DATA.TEST_CROP_SIZE 256
+CFG=configs/Gazelle/VJEPA21_L_8x8_FIX.yaml
+echo "== 384 px, 8x8 frames"
+python tools/vjepa_smoke.py --cfg $CFG --batch 1 4 8 16
+echo "== 256 px, 8x8 frames"
+python tools/vjepa_smoke.py --cfg $CFG --batch 1 4 8 16 DATA.TRAIN_CROP_SIZE 256 DATA.TEST_CROP_SIZE 256

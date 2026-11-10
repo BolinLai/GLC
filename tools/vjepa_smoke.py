@@ -1,6 +1,6 @@
 """Build GLC_VJEPA on one GPU and time a training step on random clips.
 
-    python tools/vjepa_smoke.py --cfg configs/Gazelle/VJEPA21_L_64f.yaml [--batch 1 2 4] [cfg overrides]
+    python tools/vjepa_smoke.py --cfg configs/Gazelle/VJEPA21_L_8x8_FIX.yaml [--batch 1 2 4] [cfg overrides]
 
 Prints trainable/frozen parameter counts, output shapes, and per batch size the peak GPU memory and
 seconds per forward+backward step (bf16 autocast, as in training).

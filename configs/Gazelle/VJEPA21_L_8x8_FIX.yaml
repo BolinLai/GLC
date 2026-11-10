@@ -1,7 +1,7 @@
 # GLC with a frozen V-JEPA 2.1 ViT-L encoder (slowfast/models/glc_vjepa.py) on Gazelle.
-# Clips as in the fine-tuned MViT baseline (runs/glc_ego4d_64f_fix720, MVIT_B_16x4_CONV.yaml):
-# 64 consecutive frames at 30 fps, which is also V-JEPA 2.1's pretraining clip length. Input at
-# 384 px, V-JEPA 2.1's native resolution; heatmaps stay 64 x 64 per frame (DATA.HEATMAP_SIZE).
+# Clips and fixation head as in MVIT_B_8x8_CONV_FIX.yaml: 8 frames, one every 8th at 30 fps. Input
+# at 384 px, V-JEPA 2.1's native resolution; heatmaps stay 64 x 64 per frame (DATA.HEATMAP_SIZE).
+# Train with scripts/gazelle_train_fixhead.sbatch (class-balanced fixation weights).
 TRAIN:
   ENABLE: True
   DATASET: gazelle
@@ -13,8 +13,8 @@ TRAIN:
   AUTO_RESUME: True
   CHECKPOINT_EPOCH_RESET: True
 DATA:
-  NUM_FRAMES: 64
-  SAMPLING_RATE: 1
+  NUM_FRAMES: 8
+  SAMPLING_RATE: 8
   TRAIN_JITTER_SCALES: [384, 480]  # GLC's [256, 320] scaled to the 384 crop
   TRAIN_CROP_SIZE: 384
   TEST_CROP_SIZE: 384
@@ -51,7 +51,7 @@ MODEL:
   MODEL_NAME: GLC_VJEPA
   LOSS_FUNC: kldiv
 TEST:
-  ENABLE: True
+  ENABLE: False  # GLC's built-in test step does not handle the fixation head's output
   DATASET: gazelle
   BATCH_SIZE: 12
   NUM_SPATIAL_CROPS: 1
@@ -61,6 +61,10 @@ DATA_LOADER:
   PIN_MEMORY: True
 TENSORBOARD:
   ENABLE: True
+FIX_HEAD:  # fixation/saccade head (GLC paper Sec. 4.3) trained with BCE next to the KL loss
+  ENABLE: True
+  LOSS_WEIGHT: 1.0
+  CLASS_WEIGHTS: [1.0, 2.0]  # [non-fixation, fixation]; the paper uses 1:2. Runs pass inverse-frequency weights
 LOG_MODEL_INFO: False  # the FLOP count traces the model; skip it for the ViT encoder
 
 NUM_GPUS: 4
@@ -69,6 +73,7 @@ RNG_SEED: 0
 OUTPUT_DIR: .
 GAZELLE:  # one GAZELLE block only: a second one replaces the first wholesale
   INDEX_DIR: /work2/11913/maxwh/stampede3/gazelle/index_fix720
+  FIX_LABELS_DIR: /work2/11913/maxwh/stampede3/gazelle/fixation_labels_neon  # Neon-default detector on the annotated gaze
   TRAIN_SPLIT: train
   VAL_SPLITS: [val_chunk, val_kid, val_exp]
   TEST_SPLIT: val_chunk

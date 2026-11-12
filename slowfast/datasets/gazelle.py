@@ -106,6 +106,14 @@ class Gazelle(torch.utils.data.Dataset):
                     flag = reduced
             self._tar_imread_flag.append(flag)
 
+        self._speech = None
+        if self.cfg.SPEECH.ENABLE:
+            sdir = self.cfg.SPEECH.DIR
+            self._speech = torch.from_numpy(np.load(os.path.join(sdir, "embeddings.npy")).astype(np.float32))
+            self._speech_row = np.load(os.path.join(sdir, f"{self.split_name}_row.npy"))
+            assert len(self._speech_row) == len(self._frame_num), f"{sdir}/{self.split_name}_row.npy does not match the index"
+            assert self._speech.shape[1] == self.cfg.SPEECH.DIM
+
         self._construct_clips()
         logger.info(
             f"Gazelle {self.mode}/{self.split_name}: {len(self._clip_seg)} clips of {self._clip_span} frames from "
@@ -202,6 +210,9 @@ class Gazelle(torch.utils.data.Dataset):
             inverse_uniform_sampling=self.cfg.DATA.INV_UNIFORM_SAMPLE,
         )
         frames = utils.pack_pathway_output(self.cfg, frames)
+        if self._speech is not None:  # second input: the speech embedding of the clip's center frame
+            row = self._speech_row[start + self._clip_span // 2]
+            frames = list(frames) + [self._speech[row] if row >= 0 else torch.zeros(self.cfg.SPEECH.DIM)]
 
         hm = self.cfg.DATA.HEATMAP_SIZE  # crop / 4 for the MViT model at 256
         label_hm = np.zeros((frames[0].size(1), hm, hm))

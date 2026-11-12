@@ -665,6 +665,18 @@ _C.GAZELLE.FIX_LABELS_DIR = ""
 
 
 # ---------------------------------------------------------------------------- #
+# Parent speech: one sentence embedding per clip, added to GLC_VJEPA's global token (train and inference).
+# SPEECH.DIR (rosetta_speech/speech_for_glc.py) holds embeddings.npy (n, DIM) float16 and <split>_row.npy,
+# int32 aligned with GAZELLE.INDEX_DIR/<split>.npz frames: the embedding row of the 5 s speech clip holding
+# that frame, -1 if none. A clip takes the row of its center frame; no row (or no caption) = zero vector.
+# ---------------------------------------------------------------------------- #
+_C.SPEECH = CfgNode()
+_C.SPEECH.ENABLE = False
+_C.SPEECH.DIR = ""
+_C.SPEECH.DIM = 1024
+
+
+# ---------------------------------------------------------------------------- #
 # Fixation/saccade head (GLC paper, Sec. 4.3): a linear layer on the encoder's
 # output, one logit per frame, trained with binary cross-entropy next to the
 # gaze KL loss.

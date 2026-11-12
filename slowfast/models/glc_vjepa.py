@@ -187,6 +187,9 @@ class GLC_VJEPA(nn.Module):
                 global_embed_num=self.global_embed_num, pool_first=False))
         self.classifier = nn.Conv3d(96, 1, kernel_size=1)
         self.fix_head = nn.Linear(768 * 2, 1) if cfg.FIX_HEAD.ENABLE else None
+        # Parent speech (SPEECH.ENABLE): sentence embedding -> added to the global token. Zero-initialized
+        # (below), so training starts exactly as the model without speech.
+        self.speech_proj = nn.Linear(cfg.SPEECH.DIM, dims[3]) if cfg.SPEECH.ENABLE else None
 
         for name, m in self.named_modules():  # the pooler initializes itself, as in Meta's code
             if not name.startswith(("encoder", "pooler")):
@@ -197,6 +200,9 @@ class GLC_VJEPA(nn.Module):
         if cfg.VJEPA.GLC_INIT:
             n = load_glc_shared(self, cfg.VJEPA.GLC_INIT)
             print(f"GLC_VJEPA: {n} tensors from {cfg.VJEPA.GLC_INIT}")
+        if self.speech_proj is not None:
+            nn.init.zeros_(self.speech_proj.weight)
+            nn.init.zeros_(self.speech_proj.bias)
 
     @staticmethod
     def _init_weights(m):
@@ -239,6 +245,8 @@ class GLC_VJEPA(nn.Module):
             layers = self.encoder(inpt)  # 4 x (B, T/2*H/16*W/16, 1024)
 
         g = self.global_embed(self.pooler(layers[-1]))  # (B, 1, 768)
+        if self.speech_proj is not None:  # x[1]: (B, SPEECH.DIM) sentence embedding, zeros without speech
+            g = g + self.speech_proj(x[1].to(g.dtype)).unsqueeze(1)
         stages = []
         for i, (pyr, feat) in enumerate(zip(self.pyramid, layers)):
             f, thw = pyr(feat, grid)

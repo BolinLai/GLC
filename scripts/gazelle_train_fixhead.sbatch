@@ -13,4 +13,4 @@ set -euo pipefail
 FIX_LABELS=${FIX_LABELS:-/work2/11913/maxwh/stampede3/gazelle/fixation_labels_neon}
 W=$(python3 -c "import json; p=json.load(open('$FIX_LABELS/train.json'))['fixation_share']; print(f'[{0.5/(1-p):.4f}, {0.5/p:.4f}]')")
 echo "fixation labels $FIX_LABELS; class weights [non-fixation, fixation] = $W"
-exec bash /work2/11913/maxwh/stampede3/GLC_vjepa21/scripts/gazelle_train.sbatch GAZELLE.FIX_LABELS_DIR "$FIX_LABELS" FIX_HEAD.CLASS_WEIGHTS "$W" "$@"
+exec bash /work2/11913/maxwh/stampede3/GLC_vjepa21_speech/scripts/gazelle_train.sbatch GAZELLE.FIX_LABELS_DIR "$FIX_LABELS" FIX_HEAD.CLASS_WEIGHTS "$W" "$@"

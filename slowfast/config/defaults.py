@@ -663,6 +663,13 @@ _C.GAZELLE.MASK_LOSS = True
 # 0 not, -1 unknown). Needed when FIX_HEAD.ENABLE; they become label column 3.
 _C.GAZELLE.FIX_LABELS_DIR = ""
 
+# dataset_v2 utterance windows (slowfast/datasets/gazelle_utt.py): INDEX_DIR is dataset_v2/index_glc; windows
+# have variable even lengths, batched by length with FRAMES_PER_GPU frames per GPU (>= 1 window).
+# With SPEECH.ENABLE, SPEECH.DIR is rosetta_speech/speech_for_glc_v2.py output (one embedding per clip).
+_C.GAZELLE.UTTERANCES = False
+_C.GAZELLE.FRAMES_PER_GPU = 64
+_C.GAZELLE.KL_FIX_LABELS_DIR = ""
+
 
 # ---------------------------------------------------------------------------- #
 # Parent speech: one sentence embedding per clip, added to GLC_VJEPA's global token (train and inference).

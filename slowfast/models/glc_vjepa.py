@@ -224,15 +224,15 @@ class GLC_VJEPA(nn.Module):
     def no_weight_decay(self):
         return set()
 
-    def fixation_logits(self, x, thw):
+    def fixation_logits(self, x, thw, num_frames):
         """Per-frame fixation logits (B, NUM_FRAMES) from the normed bottleneck x (B, 1 + T*H*W, C);
         as GLC_Gaze.fixation_logits."""
         tokens = x[:, self.global_embed_num:, :]
         if self.cfg.FIX_HEAD.CLIP_LEVEL:
-            return self.fix_head(tokens.mean(1)).expand(-1, self.cfg.DATA.NUM_FRAMES)
+            return self.fix_head(tokens.mean(1)).expand(-1, num_frames)
         t = thw[0]
         logits = self.fix_head(tokens.reshape(tokens.size(0), t, -1, tokens.size(-1)).mean(2)).squeeze(-1)
-        r = self.cfg.DATA.NUM_FRAMES // t
+        r = num_frames // t  # the input's frame count (variable with GAZELLE.UTTERANCES)
         return logits.unsqueeze(-1).expand(-1, -1, r).reshape(logits.size(0), t * r)
 
     def forward(self, x, return_glc=False):
@@ -259,7 +259,7 @@ class GLC_VJEPA(nn.Module):
         else:
             x_fuse, thw, glc = self.global_fuse(x, thw, return_glc=True)
         x = self.norm(torch.cat([x, x_fuse], dim=2))
-        fix = self.fixation_logits(x, thw) if self.fix_head is not None else None
+        fix = self.fixation_logits(x, thw, T) if self.fix_head is not None else None
 
         feat, thw = self.decode_block1(x, thw)  # 1/16
         feat = feat + stages[2][0]

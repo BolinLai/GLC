@@ -114,6 +114,17 @@ def construct_loader(cfg, split, is_precise_bn=False, **dataset_kwargs):
         shuffle = False
         drop_last = False
 
+    if dataset_name == "gazelle" and cfg.GAZELLE.UTTERANCES:
+        from .gazelle_utt import GazelleUtt, UtteranceBatchSampler
+        import slowfast.utils.distributed as du
+        dataset = GazelleUtt(cfg, split, **dataset_kwargs)
+        world = max(1, cfg.NUM_GPUS * cfg.NUM_SHARDS)
+        rank = du.get_rank() if world > 1 else 0
+        batch_sampler = UtteranceBatchSampler(dataset.lengths, cfg.GAZELLE.FRAMES_PER_GPU, world, rank,
+                                              shuffle=(split == "train"), seed=cfg.RNG_SEED)
+        return torch.utils.data.DataLoader(
+            dataset, batch_sampler=batch_sampler, num_workers=cfg.DATA_LOADER.NUM_WORKERS,
+            pin_memory=cfg.DATA_LOADER.PIN_MEMORY)
     # Construct the dataset
     dataset = build_dataset(dataset_name, cfg, split, **dataset_kwargs)
 
@@ -190,6 +201,9 @@ def shuffle_dataset(loader, cur_epoch):
             raise RuntimeError(
                 "Unknown sampler for IterableDataset when shuffling dataset"
             )
+    elif hasattr(loader.batch_sampler, "set_epoch"):  # UtteranceBatchSampler
+        loader.batch_sampler.set_epoch(cur_epoch)
+        return
     else:
         sampler = (
             loader.batch_sampler.sampler
